@@ -421,6 +421,21 @@ class HttpHandler extends Handler implements IHandler {
   Future<void> _proxy(HttpRequest request) async {
     String queryUrl = request.uri.queryParameters["url"] ?? "";
     var proxyData = ProxyRequestData.fromString(queryUrl.isEmpty ? await _readBody(request) : queryUrl);
+    // 【大跨度拖动进度条停播的根因修复】
+    // just_audio（Android 底层为 ExoPlayer）大跨度 seek 时会向本地 /proxy 重发带 Range 头的
+    // 请求，期望源站回 206 分段数据。此前 ProxyRequestData.fromString 对 http 开头的 URL
+    // 走快速路径直接 return，headers 保持 null；HttpProxy._setHeader 收到 null 什么都没设，
+    // Range 头在此被完整丢弃，源站回 200 全量流，播放器只能逐字节跳过，拖动后卡顿甚至停播。
+    // 这里按白名单透传端到端请求头；Host / Content-Length / Connection / Accept-Encoding
+    // 等 hop-by-hop 头由 HttpClient 自动生成，透传会冲突，故不纳入白名单。
+    const passThroughHeaders = ["range", "if-range", "if-modified-since", "if-none-match"];
+    for (final key in passThroughHeaders) {
+      final value = request.headers.value(key);
+      if (value != null && value.isNotEmpty) {
+        proxyData.headers ??= <String, dynamic>{};
+        proxyData.headers![key] = value;
+      }
+    }
     ProxyResponseData proxyResData = await HttpProxy.request(proxyData);
     if (proxyResData.statusCode > 300 && proxyResData.statusCode < 310)
     {
